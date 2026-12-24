@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- Seatmap Pro seat picker for alf.io. SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Seat picker</title>
+    <style>
+      html, body { height: 100%; margin: 0; }
+      body { font: 16px/1.5 system-ui, sans-serif; }
+      #map { height: 100%; }
+      #message { position: absolute; top: 12px; left: 12px; right: 12px; width: fit-content; margin: 0 auto; padding: 8px 16px; border-radius: 6px; color: #fff; background: #1c1c1c; pointer-events: none; }
+      #message:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <p id="message" role="status"></p>
+    <script type="module">
+      const RENDERER = 'https://cdn.jsdelivr.net/npm/@seatmap.pro/renderer@1.76.0/+esm';
+      const params = new URLSearchParams(location.search);
+      const message = document.getElementById('message');
+      let selected = [];
+
+      function readSettings() {
+        const categories = new Map(
+          (params.get('categories') ?? '').split(',').filter(Boolean).map((pair) => pair.split(':').map(Number)),
+        );
+        const valid = [...categories].every((pair) => pair.every((id) => Number.isInteger(id) && id > 0));
+        const api = new URL(params.get('api') ?? 'https://booking.seatmap.pro');
+        if (!params.get('event') || !params.get('key') || categories.size === 0 || !valid || api.protocol !== 'https:') {
+          throw new Error('The picker address needs event, key and categories, for example categories=101:12,102:13');
+        }
+        return { categories, api: api.href.replace(/\/+$/, ''), max: Number(params.get('max')) || 5 };
+      }
+
+      // alf.io accepts the message only from this frame and checks its origin. The seat IDs are not secret.
+      function send() {
+        window.parent.postMessage({ type: 'alfio.seat-selection', seats: selected }, '*');
+      }
+
+      try {
+        const settings = readSettings();
+        const { SeatmapBookingRenderer } = await import(RENDERER);
+        const categoryOf = (seat) => settings.categories.get(Number(renderer.getDataManager().getSeatMetadata(seat.id)?.priceId));
+        const renderer = new SeatmapBookingRenderer(document.getElementById('map'), {
+          publicKey: params.get('key'),
+          baseUrl: `${settings.api}/api/public/v1.0/`,
+          onSeatSelect: (seat) => {
+            message.textContent = '';
+            if (!categoryOf(seat)) {
+              message.textContent = 'This seat is not on sale.';
+            } else if (selected.length >= settings.max) {
+              message.textContent = `You can choose up to ${settings.max} seats.`;
+            }
+            return message.textContent === '';
+          },
+          onSeatDeselect: () => {
+            message.textContent = '';
+            return true;
+          },
+          // The cart also holds the seats that the renderer adds or removes itself.
+          onCartChange: (cart) => {
+            selected = cart.seats.map((seat) => ({ ticketCategoryId: categoryOf(seat), seatId: String(seat.id) }));
+            send();
+          },
+        });
+        await renderer.loadEvent(params.get('event'));
+      } catch (error) {
+        console.error(error);
+        message.textContent = 'The seating plan did not load. Reload the page to try again.';
+      }
+    </script>
+  </body>
+</html>
