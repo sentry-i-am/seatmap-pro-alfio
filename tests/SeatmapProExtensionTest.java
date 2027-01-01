@@ -27,6 +27,7 @@ class SeatmapProExtensionTest {
     private static final String EXECUTE = "\n;GSON.fromJson(JSON.stringify(executeScript(extensionEvent)), returnClass);";
     private static final String SESSION = "/api/public/v2.0/session/";
     private static final String PRIVATE = "/api/private/v2.0/";
+    private static final String REVERT = "POST " + PRIVATE + "booking/revertsale?eventId=ev-1";
     private static final String CART = """
         {"sessionId":"s-1","state":"PENDING_PAYMENT","cart":{"seats":[{"id":1001,"priceId":101},{"id":2002,"priceId":102}],"groupOfSeats":[]}}""";
 
@@ -108,6 +109,15 @@ class SeatmapProExtensionTest {
         var seats = categoryBySeat.entrySet().stream().sorted(Map.Entry.comparingByKey())
             .map(e -> Map.<String, Object>of("ticketId", 1, "ticketCategoryId", e.getValue(), "seatId", e.getKey())).toList();
         return run("RESERVATION_SEATS_LOCK", Map.of("reservationId", "r-1", "expiration", "2027-01-01T00:00:00Z", "seats", seats), SeatsLockResult.class);
+    }
+
+    private void refuseRevert(String... sessions) {
+        on(REVERT, 409, "{\"errorCode\":\"SESSION_SOLD\",\"conflicts\":{\"seats\":[],\"groupOfSeats\":[]},\"sessions\":[\""
+            + String.join("\",\"", sessions) + "\"]}");
+    }
+
+    private void cancelTickets(String... seatIds) {
+        run("TICKET_CANCELLED", Map.of("seatIds", List.of(seatIds), "ticketUUIDs", List.of("t")), Boolean.class);
     }
 
     @Test
@@ -193,11 +203,59 @@ class SeatmapProExtensionTest {
     }
 
     @Test
-    void cancelledTicketReleasesItsSeat() {
-        var call = "POST " + PRIVATE + "booking/revertsale?eventId=ev-1";
-        on(call, 200, "true");
-        run("TICKET_CANCELLED", Map.of("seatIds", List.of("2002"), "ticketUUIDs", List.of("t")), Boolean.class);
-        assertEquals(List.of(call + " {\"sessionId\":\"alfio-ticket-cancelled\",\"seats\":[{\"id\":2002}]} [token]"), requests);
+    void cancelledTicketReleasesItsSeatBefore1770() {
+        on(REVERT, 200, "true");
+        cancelTickets("2002");
+        assertEquals(List.of(REVERT + " {\"sessionId\":\"alfio-ticket-cancelled\",\"seats\":[{\"id\":2002}]} [token]"), requests);
+    }
+
+    @Test
+    void seatOfASessionReturnsThroughItsSession() {
+        refuseRevert("s-7");
+        on("POST " + PRIVATE + "session/s-7/release-items", 200, "{}");
+        cancelTickets("2002");
+        assertEquals(List.of(REVERT + " {\"sessionId\":\"alfio-ticket-cancelled\",\"seats\":[{\"id\":2002}]} [token]",
+            "POST " + PRIVATE + "session/s-7/release-items {\"seats\":[2002]} [token]"), requests);
+        assertTrue(log.isEmpty());
+    }
+
+    @Test
+    void seatsOfTwoSessionsReturnThroughBoth() {
+        refuseRevert("s-7", "s-8");
+        on("POST " + PRIVATE + "session/s-7/release-items", 200, "{}");
+        on("POST " + PRIVATE + "session/s-8/release-items", 200, "{}");
+        cancelTickets("1001", "2002");
+        assertEquals(List.of("POST " + PRIVATE + "session/s-7/release-items {\"seats\":[1001,2002]} [token]",
+            "POST " + PRIVATE + "session/s-8/release-items {\"seats\":[1001,2002]} [token]"), requests.subList(1, 3));
+        assertTrue(log.isEmpty());
+    }
+
+    @Test
+    void lostAnswerIsAskedAgainFromTheSameSession() {
+        refuseRevert("s-7");
+        var release = "POST " + PRIVATE + "session/s-7/release-items";
+        replies.put(release, new ArrayDeque<>(List.of(new Reply(0, ""), new Reply(200, "{}"))));
+        cancelTickets("2002");
+        assertEquals(List.of(REVERT, release, release), requests.stream().map(r -> r.substring(0, r.indexOf(" {"))).toList());
+        assertTrue(log.isEmpty());
+    }
+
+    @Test
+    void seatThatDoesNotReturnIsLogged() {
+        refuseRevert("s-7");
+        on("POST " + PRIVATE + "session/s-7/release-items", 500, "{}");
+        cancelTickets("2002");
+        assertEquals(3, requests.size());
+        assertTrue(log.getFirst().contains("release these seats by hand: [2002]"));
+    }
+
+    @Test
+    void otherRefusalIsRepeatedAndThenLogged() {
+        on(REVERT, 409, "{\"errorCode\":\"SESSION_HELD\",\"sessions\":[\"s-7\"]}");
+        cancelTickets("2002");
+        assertEquals(2, requests.size());
+        assertTrue(requests.stream().allMatch(r -> r.startsWith(REVERT)));
+        assertTrue(log.getFirst().contains("release these seats by hand: [2002]"));
     }
 
     @Test
