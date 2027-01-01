@@ -72,6 +72,17 @@ alf.io shows the ID of a category in **Overview** > **Categories** of the event.
 6. In the **Seatmap Pro** card, enter the organization token and the public key. Leave the event ID and the
    categories empty here, because they differ for each event. Select **Save**.
 
+### Update the extension
+
+Open **Extensions**, select `seatmapPro`, and replace the script with the current content of
+`extension/seatmap-pro.js`. Then select **Save**. alf.io keeps your settings. The number after `version`, near the end
+of the script, shows which version you have.
+
+| Version | Change |
+|---|---|
+| 2 | The seat of a single cancelled ticket returns to sale with Seatmap Pro 1.77.0 and later too. With version 1, it stays sold there. If you run Seatmap Pro on premise, update the extension before you update Seatmap Pro. |
+| 1 | First version. |
+
 ## Turn on seats for an event
 
 1. In alf.io, create the event with one ticket category for each Seatmap Pro price. Set the ticket prices in alf.io,
@@ -109,15 +120,19 @@ Open **Extensions** > **Show logs** in alf.io.
 | `did not confirm the seats: HTTP 401` or `HTTP 403` | Copy the organization token again. The saved one is wrong or belongs to another organization. |
 | `which does not belong to category` | Make the category pairs in the extension settings equal to the pairs in the address of the map page. |
 | `answered too slowly` | Check the connection between your server and Seatmap Pro. The answers took longer than 8 seconds, so the extension did not confirm the sale and returned the seats. |
-| `Script execution timeout` | Check the same connection. alf.io stops a script after 15 seconds. If the sale was not confirmed yet, Seatmap Pro returns the held seats when the session expires, by default after 15 minutes. If it was confirmed, release the session with the Booking API. |
+| `Script execution timeout` | Check the same connection. alf.io stops a script after 15 seconds. If the sale was not confirmed yet, Seatmap Pro returns the held seats when the session expires, by default after 15 minutes. If it was confirmed, release the session with the Booking API. If you cancelled a single ticket, return only its seat, as described below for `release these seats by hand`. |
 | `"categories" must look like` | Write the category pairs as numbers, for example `101:12,102:13`. |
-| `by hand` | Seatmap Pro did not answer when the extension tried to return seats. Find the session by the reservation ID and release it with the [Booking API](https://seatmap.pro/knowledge-base/api/booking-sessions/). |
+| `release the seats of reservation` | Seatmap Pro did not confirm that the seats returned to sale. Find the session by the reservation ID and release it with the [Booking API](https://seatmap.pro/knowledge-base/api/booking-sessions/). |
+| `release these seats by hand` | The seats of cancelled tickets did not return to sale. The message lists the seat IDs. Return only these seats, because the other tickets of the reservation keep theirs. Find the session by the reservation ID and send the IDs with `session/{id}/release-items`. Seatmap Pro before 1.77.0 uses `booking/revertsale` instead. That call does not check who bought the seats, so first make sure that no newer reservation has them. |
 
 ## Limitations
 
 - alf.io shows the ID of the chosen seat under the map, not the section, row, and seat number.
 - If alf.io fails to save a reservation after the extension has sold its seats, the seats stay sold in Seatmap Pro.
   The booking session keeps the reservation ID, so you can find such a session and release it.
+- Do not return the seat of a valid ticket by hand. Cancel the ticket in alf.io instead. alf.io does not tell the
+  extension which reservation a cancelled ticket belongs to. If you cancel the ticket later, the extension returns the
+  seat even if another buyer has it by then.
 - Standing areas are not supported.
 - The texts on the map page are in English.
 

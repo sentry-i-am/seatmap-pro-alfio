@@ -171,28 +171,54 @@ var seatmap = {
         return true;
     },
 
+    // Returns seats that these sessions sold. A session ignores a seat that it did not sell or has already returned.
+    releaseItems: function releaseItems(settings, sessions, ids) {
+        var returned = sessions.size() > 0;
+        for (var i = 0; returned && i < sessions.size(); i++) {
+            returned = seatmap.callPrivate(settings, 'POST', 'session/' + sessions.get(i) + '/release-items', { seats: ids })
+                .isSuccessful();
+        }
+        return returned;
+    },
+
+    // alf.io passes the seats of the cancelled tickets but no reservation. Seatmap Pro before 1.77.0 returns such seats
+    // to sale. Later versions refuse and name the booking sessions that sold them, so the seats return through these.
     releaseTickets: function releaseTickets(settings) {
+        var ids = [];
         var list = [];
         for (var it = seatIds.iterator(); it.hasNext();) {
             var id = '' + it.next();
             if (/^\d{1,15}$/.test(id)) {
+                ids.push(Number(id));
                 list.push({ id: Number(id) });
             }
         }
         if (list.length === 0) {
             return true;
         }
+        var sessions = null;
         for (var attempt = 0; attempt < 2; attempt++) {
             try {
-                if (seatmap.callPrivate(settings, 'POST', 'booking/revertsale?eventId=' + settings.eventId,
-                    { sessionId: 'alfio-ticket-cancelled', seats: list }).isSuccessful()) {
+                // Once the sessions are known, only they are asked again: another buyer may have the seats by then.
+                if (!sessions) {
+                    var answer = seatmap.callPrivate(settings, 'POST', 'booking/revertsale?eventId=' + settings.eventId,
+                        { sessionId: 'alfio-ticket-cancelled', seats: list });
+                    if (answer.isSuccessful()) {
+                        return true;
+                    }
+                    var refusal = answer.getJsonBody();
+                    if (refusal && '' + refusal.errorCode === 'SESSION_SOLD') {
+                        sessions = refusal.sessions;
+                    }
+                }
+                if (sessions && seatmap.releaseItems(settings, sessions, ids)) {
                     return true;
                 }
             } catch (e) {
                 console.warn('Seatmap Pro: seat release failed: ' + e);
             }
         }
-        console.error('Seatmap Pro: release these seats by hand: ' + JSON.stringify(list));
+        console.error('Seatmap Pro: release these seats by hand: ' + JSON.stringify(ids));
         return true;
     }
 };
@@ -201,7 +227,7 @@ function getScriptMetadata() {
     return {
         id: 'seatmapPro',
         displayName: 'Seatmap Pro',
-        version: 1,
+        version: 2,
         async: false,
         events: [
             'RESERVATION_SEATS_LOCK',
